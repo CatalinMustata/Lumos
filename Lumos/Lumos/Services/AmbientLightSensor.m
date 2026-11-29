@@ -8,6 +8,7 @@
 #import <fcntl.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/serial/IOSerialKeys.h>
+#import <sys/ioctl.h>
 #import <termios.h>
 #import <unistd.h>
 
@@ -105,9 +106,16 @@
     int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOCTTY);
     if (fd < 0) return;
 
+    // On the ESP's USB-Serial-JTAG port the DTR/RTS lines drive reset and boot mode, so a plain open (which
+    // asserts both) can reset the board or drop it into the bootloader. Release both in one call, and don't
+    // let close() hang up (HUPCL) either.
+    int modemLines = TIOCM_DTR | TIOCM_RTS;
+    ioctl(fd, TIOCMBIC, &modemLines);
+
     struct termios t;
     if (tcgetattr(fd, &t) == 0) {
         cfmakeraw(&t);
+        t.c_cflag &= ~HUPCL;
         cfsetspeed(&t, B115200);
         t.c_cc[VMIN] = 0;
         t.c_cc[VTIME] = 10; // read() returns after 1 s even with no data so we can notice stop/unplug

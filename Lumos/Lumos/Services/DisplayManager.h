@@ -12,6 +12,9 @@
 
 @class DisplayManager;
 
+/// NSUserDefaults bool: shift the external displays' white point towards the room light colour (needs the light sensor).
+extern NSString * const DisplayManagerTrueToneDefaultsKey;
+
 /// Posted when auto mode turns itself off because neither a light sensor nor a lid display is available.
 extern NSString * const DisplayManagerAutoModeDidStopNotification;
 
@@ -32,5 +35,8 @@ extern NSString * const DisplayManagerAutoModeDidStopNotification;
 - (void)stopAutoTrackingMode;
 
 - (BOOL)isAutoModeOn;
+
+/// Puts the monitors' colours back to normal after True Tone (also fixes leftovers from a crash).
+- (void)resetWhitePoint;
 
 @end

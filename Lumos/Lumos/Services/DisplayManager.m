@@ -8,13 +8,15 @@
 
 #import "DisplayManager.h"
 #import "AmbientLightSensor.h"
-#import <AppKit/NSScreen.h>
+#import "WhitePointController.h"
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CGDisplayConfiguration.h>
 #import <IOKit/graphics/IOGraphicsLib.h>
 
 #define TRACKING_UPDATE_INTERVAL 2.0f
 
-NSString * const DisplayManagerAutoModeDidStopNotification = @"DisplayManagerAutoModeDidStopNotification";
+NSString * const DisplayManagerTrueToneDefaultsKey = @"TrueToneEnabled";
+NSString * const DisplayManagerAutoModeDidStopNotification =@"DisplayManagerAutoModeDidStopNotification";
 
 @interface DisplayManager()
 
@@ -27,6 +29,7 @@ NSString * const DisplayManagerAutoModeDidStopNotification = @"DisplayManagerAut
 @property (nonatomic, strong) NSThread *trackingThread;
 
 @property (nonatomic, strong) AmbientLightSensor *lightSensor;
+@property (nonatomic, strong) WhitePointController *whitePoint;
 
 /// Last brightness pushed to the delegate while tracking, or -1 before the first push.
 @property (nonatomic, assign) int lastTrackedBrightness;
@@ -43,6 +46,9 @@ NSString * const DisplayManagerAutoModeDidStopNotification = @"DisplayManagerAut
 
         _autoModeOn = NO;
         _lightSensor = [[AmbientLightSensor alloc] init];
+        _whitePoint = [[WhitePointController alloc] init];
+        [_whitePoint restoreSavedGains:_displays]; // a previous run that crashed may have left the monitors tinted
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(resetWhitePointOnQuit) name:NSApplicationWillTerminateNotification object:nil];
     }
 
     return self;
@@ -79,6 +85,7 @@ NSString * const DisplayManagerAutoModeDidStopNotification = @"DisplayManagerAut
     UInt8 mainDisplayBrightness;
     if (self.lightSensor.hasFreshReading) {
         mainDisplayBrightness = [self.lightSensor targetBrightness];
+        [self trackWhitePoint];
     } else if (self.lightSensor.isDevicePresent) {
         return; // sensor plugged in but no reading yet (just connected or stalled): keep the current brightness
     } else if (self.lidDisplay) {
@@ -95,6 +102,16 @@ NSString * const DisplayManagerAutoModeDidStopNotification = @"DisplayManagerAut
     self.lastTrackedBrightness = mainDisplayBrightness;
 
     if (self.delegate) [self.delegate displayManager:self didTrackBrightnessChangeTo:mainDisplayBrightness];
+}
+
+// True Tone: follow the room light colour. Colour is meaningless in near darkness, so ignore very low light.
+- (void)trackWhitePoint {
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:DisplayManagerTrueToneDefaultsKey]) {
+        [self.whitePoint reset]; // switched off while running: put the white point back
+        return;
+    }
+    if (self.lightSensor.lux < 3.0f) return;
+    [self.whitePoint updateWithColorTemperature:self.lightSensor.colorTemperature displays:self.displays];
 }
 
 - (BOOL)startAutoTrackingMode {
@@ -124,6 +141,15 @@ NSString * const DisplayManagerAutoModeDidStopNotification = @"DisplayManagerAut
 
     self.trackingThread = nil;
     [self.lightSensor stop];
+    [self.whitePoint reset];
+}
+
+- (void)resetWhitePoint {
+    [self.whitePoint resetAllDisplays:self.displays];
+}
+
+- (void)resetWhitePointOnQuit {
+    [self.whitePoint reset];
 }
 
 - (BOOL)isAutoModeOn {

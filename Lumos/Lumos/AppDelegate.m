@@ -91,6 +91,11 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
 
     [self.barMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Enable Auto Mode" action:@selector(toggleAutoMode) keyEquivalent:@""]];
 
+    NSMenuItem *trueToneItem = [[NSMenuItem alloc] initWithTitle:@"True Tone (needs light sensor)" action:@selector(toggleTrueTone:) keyEquivalent:@""];
+    trueToneItem.state = [[NSUserDefaults standardUserDefaults] boolForKey:DisplayManagerTrueToneDefaultsKey] ? NSControlStateValueOn : NSControlStateValueOff;
+    [self.barMenu addItem:trueToneItem];
+    [self.barMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Reset Display Colours" action:@selector(resetDisplayColours) keyEquivalent:@""]];
+
     [self.barMenu addItem:NSMenuItem.separatorItem];
     NSMenuItem *increaseBrightnessItem = [[NSMenuItem alloc] initWithTitle:@"Increase Brightness" action:@selector(increaseBrightness) keyEquivalent:@"="];
     increaseBrightnessItem.keyEquivalentModifierMask = NSEventModifierFlagShift | NSEventModifierFlagControl;
@@ -189,6 +194,17 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
 
 - (void)quit {
     [NSApp terminate:self];
+}
+
+- (void)resetDisplayColours {
+    [self.displayManager resetWhitePoint];
+}
+
+- (void)toggleTrueTone:(NSMenuItem *)sender {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL on = ![defaults boolForKey:DisplayManagerTrueToneDefaultsKey];
+    [defaults setBool:on forKey:DisplayManagerTrueToneDefaultsKey];
+    sender.state = on ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
 - (void)toggleAutoMode {

@@ -70,15 +70,8 @@ static const unsigned int kOSDFadeMilliseconds = 1000;
         _panel.ignoresMouseEvents = YES;
         _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorFullScreenAuxiliary;
 
-        NSVisualEffectView *background = [[NSVisualEffectView alloc] initWithFrame:frame];
-        background.material = NSVisualEffectMaterialHUDWindow;
-        background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        background.state = NSVisualEffectStateActive;
-        background.wantsLayer = YES;
-        background.layer.cornerRadius = 18;
-        background.layer.masksToBounds = YES;
-        background.alphaValue = 0.82; // glassier: let more of the screen show through
-        _panel.contentView = background;
+        // Icon and bar live in a plain view that goes inside whichever glass/blur view the OS offers.
+        NSView *background = [[NSView alloc] initWithFrame:frame];
 
         NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(40, 58, 120, 120)];
         if (@available(macOS 11.0, *)) {
@@ -92,6 +85,31 @@ static const unsigned int kOSDFadeMilliseconds = 1000;
 
         _bar = [[LumosHUDBarView alloc] initWithFrame:NSMakeRect(20, 28, 160, 7.5)];
         [background addSubview:_bar];
+
+        if (@available(macOS 26.0, *)) {
+            // Liquid Glass: draws and clips its own rounded shape, so no square corners behind it.
+            NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
+            glass.cornerRadius = 18;
+            glass.contentView = background;
+            _panel.contentView = glass;
+        } else {
+            NSVisualEffectView *blur = [[NSVisualEffectView alloc] initWithFrame:frame];
+            blur.material = NSVisualEffectMaterialHUDWindow;
+            blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+            blur.state = NSVisualEffectStateActive;
+            // A layer corner radius doesn't clip the blur behind the window, which left square corners; a mask does.
+            NSImage *mask = [NSImage imageWithSize:NSMakeSize(36, 36) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+                [[NSColor blackColor] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:18 yRadius:18] fill];
+                return YES;
+            }];
+            mask.capInsets = NSEdgeInsetsMake(18, 18, 18, 18);
+            mask.resizingMode = NSImageResizingModeStretch;
+            blur.maskImage = mask;
+            [blur addSubview:background];
+            _panel.contentView = blur;
+        }
+        [_panel invalidateShadow];
     }
     return self;
 }

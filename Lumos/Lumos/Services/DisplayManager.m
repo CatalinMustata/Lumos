@@ -16,6 +16,7 @@
 #define TRACKING_UPDATE_INTERVAL 2.0f
 
 NSString * const DisplayManagerTrueToneDefaultsKey = @"TrueToneEnabled";
+NSString * const DisplayManagerAutoOffsetDefaultsKey = @"AutoModeBrightnessOffset";
 NSString * const DisplayManagerAutoModeDidStopNotification =@"DisplayManagerAutoModeDidStopNotification";
 
 @interface DisplayManager()
@@ -33,6 +34,10 @@ NSString * const DisplayManagerAutoModeDidStopNotification =@"DisplayManagerAuto
 
 /// Last brightness pushed to the delegate while tracking, or -1 before the first push.
 @property (nonatomic, assign) int lastTrackedBrightness;
+/// What the sensor (or lid) last asked for, before the user's offset; -1 until the first tick.
+@property (nonatomic, assign) int lastAutoTarget;
+/// Percentage points the user moved brightness away from what auto mode asked for. Persisted.
+@property (nonatomic, assign) float autoOffset;
 
 @end
 
@@ -45,6 +50,8 @@ NSString * const DisplayManagerAutoModeDidStopNotification =@"DisplayManagerAuto
         [self getExternalDisplays];
 
         _autoModeOn = NO;
+        _lastAutoTarget = -1;
+        _autoOffset = [[NSUserDefaults standardUserDefaults] floatForKey:DisplayManagerAutoOffsetDefaultsKey];
         _lightSensor = [[AmbientLightSensor alloc] init];
         _whitePoint = [[WhitePointController alloc] init];
         [_whitePoint restoreSavedGains:_displays]; // a previous run that crashed may have left the monitors tinted
@@ -97,17 +104,21 @@ NSString * const DisplayManagerAutoModeDidStopNotification =@"DisplayManagerAuto
         return;
     }
 
-    // Only talk to the monitors (DDC is slow) when the target actually changed.
-    if (mainDisplayBrightness == self.lastTrackedBrightness) return;
-    self.lastTrackedBrightness = mainDisplayBrightness;
+    // The user's manual adjustments are kept as an offset on top of what the light (or the lid) asks for.
+    self.lastAutoTarget = mainDisplayBrightness;
+    int target = MIN(MAX((int)lroundf(mainDisplayBrightness + self.autoOffset), 0), 100);
 
-    if (self.delegate) [self.delegate displayManager:self didTrackBrightnessChangeTo:mainDisplayBrightness];
+    // Only talk to the monitors (DDC is slow) when the target actually changed.
+    if (target == self.lastTrackedBrightness) return;
+    self.lastTrackedBrightness = target;
+
+    if (self.delegate) [self.delegate displayManager:self didTrackBrightnessChangeTo:(UInt8)target];
 }
 
 // True Tone: follow the room light colour. Colour is meaningless in near darkness, so ignore very low light.
 - (void)trackWhitePoint {
     if (![[NSUserDefaults standardUserDefaults] boolForKey:DisplayManagerTrueToneDefaultsKey]) {
-        [self.whitePoint reset]; // switched off while running: put the white point back
+        [self.whitePoint fadeOutAndReset]; // switched off while running: fade the white point back
         return;
     }
     if (self.lightSensor.lux < 3.0f) return;
@@ -122,6 +133,7 @@ NSString * const DisplayManagerAutoModeDidStopNotification =@"DisplayManagerAuto
 
     self.autoModeOn = YES;
     self.lastTrackedBrightness = -1;
+    self.lastAutoTarget = -1;
     for (HardwareDisplay *display in self.displays) {
         display.isAutoManaged = YES;
     }
@@ -140,8 +152,34 @@ NSString * const DisplayManagerAutoModeDidStopNotification =@"DisplayManagerAuto
     }
 
     self.trackingThread = nil;
-    [self.lightSensor stop];
-    [self.whitePoint reset];
+    [self.whitePoint fadeOutAndReset]; // the sensor keeps running: the menu bar icon still follows it
+}
+
+- (void)userDidSetBrightness:(float)percent {
+    if (!self.autoModeOn || self.lastAutoTarget < 0) return;
+    self.autoOffset = percent - self.lastAutoTarget;
+    [[NSUserDefaults standardUserDefaults] setFloat:self.autoOffset forKey:DisplayManagerAutoOffsetDefaultsKey];
+    self.lastTrackedBrightness = (int)lroundf(percent); // the display is already there; don't write it again
+}
+
+- (BOOL)isLightSensorPresent {
+    return self.lightSensor.isDevicePresent;
+}
+
+- (void)startLightSensor {
+    [self.lightSensor start];
+}
+
+- (BOOL)hasAmbientReading {
+    return self.lightSensor.hasFreshReading;
+}
+
+- (float)ambientLux {
+    return self.lightSensor.lux;
+}
+
+- (float)ambientColorTemperature {
+    return self.lightSensor.colorTemperature;
 }
 
 - (void)resetWhitePoint {

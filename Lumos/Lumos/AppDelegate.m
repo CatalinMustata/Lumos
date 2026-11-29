@@ -21,6 +21,10 @@
 @property (nonatomic, strong) NSMenu *barMenu;
 @property (nonatomic, strong) NSMenuItem *autoModeMenuItem;
 @property (nonatomic, strong) NSMenuItem *brightnessKeysMenuItem;
+@property (nonatomic, strong) NSMenuItem *trueToneMenuItem;
+@property (nonatomic, copy) NSString *shownSymbol;   // menu bar symbol on screen; nil = the stock icon
+@property (nonatomic, copy) NSString *pendingSymbol;
+@property (nonatomic, assign) int pendingSymbolTicks;
 @property (nonatomic, strong) MediaKeyTap *mediaKeyTap;
 
 @property (nonatomic, strong) DisplayManager *displayManager;
@@ -31,6 +35,7 @@
 
 static NSString * const kEnabledDisplaysDefaultsKey = @"EnabledDisplayIdentifiers";
 static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
+static NSString * const kAutoModeDefaultsKey = @"AutoModeEnabled";
 
 @implementation AppDelegate
 
@@ -74,6 +79,77 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
     self.appStatusItem.menu = self.barMenu;
 
     [self setUpBrightnessKeys];
+
+    // The sensor runs even with auto mode off, so the menu bar icon can follow the light.
+    [self.displayManager startLightSensor];
+    [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
+        [self updateStatusIcon];
+    }];
+
+    // Auto mode is sticky: pick up where the last run left off.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:kAutoModeDefaultsKey] && [self.displayManager startAutoTrackingMode]) {
+        [self.barMenu.itemArray.firstObject setTitle:@"Disable Auto Mode"];
+    }
+}
+
+#pragma mark Menu bar icon
+
+// Picks an SF Symbol for the light: moon for dark or dim warm light (evening), the sun for bright light,
+// and in-between variations for dim, overcast, warm and hazy daylight. Bands are guesses, to tune by feel.
+static NSString *SymbolForLight(float lux, float cct) {
+    BOOL warm = cct > 0 && cct < 4200;
+    if (lux < 5)    return @"moon.stars.fill";                      // dark
+    if (lux < 60)   return warm ? @"moon.fill" : @"sun.min.fill";   // dim: warm evening lamp vs dim neutral
+    if (lux < 1000) return warm ? @"sunset.fill" : @"cloud.sun.fill"; // indoors: warm light vs neutral/overcast
+    if (lux < 10000) return warm ? @"sun.haze.fill" : @"sun.max";   // bright: hazy warm vs clear
+    return @"sun.max.fill";                                          // direct daylight
+}
+
+- (void)updateStatusIcon {
+    NSStatusBarButton *button = self.appStatusItem.button;
+    if (!button) return;
+
+    // Without fresh sensor data, show the stock icon.
+    NSString *wanted = self.displayManager.hasAmbientReading
+        ? SymbolForLight(self.displayManager.ambientLux, self.displayManager.ambientColorTemperature)
+        : nil;
+    if ((wanted == nil && self.shownSymbol == nil) || [wanted isEqualToString:self.shownSymbol]) {
+        self.pendingSymbol = nil;
+        return;
+    }
+
+    // Hysteresis: only switch once the new symbol has been wanted for 3 checks (~6 s) in a row.
+    if ((wanted == nil && self.pendingSymbol == nil && self.pendingSymbolTicks > 0) || [wanted isEqualToString:self.pendingSymbol]) {
+        self.pendingSymbolTicks++;
+    } else {
+        self.pendingSymbol = wanted;
+        self.pendingSymbolTicks = 1;
+    }
+    if (self.pendingSymbolTicks < 3) return;
+
+    NSImage *image = nil;
+    if (wanted) {
+        image = [NSImage imageWithSystemSymbolName:wanted accessibilityDescription:@"Ambient light"];
+        image.template = YES;
+    }
+    if (!image) { // no sensor data, or a symbol this macOS doesn't have
+        image = [NSImage imageNamed:@"barButtonIcon"];
+        wanted = nil;
+    }
+    button.image = image;
+    self.shownSymbol = wanted;
+    self.pendingSymbol = nil;
+    self.pendingSymbolTicks = 0;
+}
+
+// True Tone needs the light sensor: grey it out, and say why, when the board isn't plugged in.
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item == self.trueToneMenuItem) {
+        BOOL present = self.displayManager.isLightSensorPresent;
+        item.title = present ? @"True Tone" : @"True Tone (no sensor detected)";
+        return present;
+    }
+    return YES;
 }
 
 #pragma mark Private
@@ -91,9 +167,9 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
 
     [self.barMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Enable Auto Mode" action:@selector(toggleAutoMode) keyEquivalent:@""]];
 
-    NSMenuItem *trueToneItem = [[NSMenuItem alloc] initWithTitle:@"True Tone (needs light sensor)" action:@selector(toggleTrueTone:) keyEquivalent:@""];
-    trueToneItem.state = [[NSUserDefaults standardUserDefaults] boolForKey:DisplayManagerTrueToneDefaultsKey] ? NSControlStateValueOn : NSControlStateValueOff;
-    [self.barMenu addItem:trueToneItem];
+    self.trueToneMenuItem = [[NSMenuItem alloc] initWithTitle:@"True Tone" action:@selector(toggleTrueTone:) keyEquivalent:@""];
+    self.trueToneMenuItem.state = [[NSUserDefaults standardUserDefaults] boolForKey:DisplayManagerTrueToneDefaultsKey] ? NSControlStateValueOn : NSControlStateValueOff;
+    [self.barMenu addItem:self.trueToneMenuItem];
     [self.barMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Reset Display Colours" action:@selector(resetDisplayColours) keyEquivalent:@""]];
 
     [self.barMenu addItem:NSMenuItem.separatorItem];
@@ -177,12 +253,8 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
     HardwareDisplay *display = [self.brightnessManager controlledDisplayUnderCursor];
     if (!display) return NO;
 
-    // A manual change would be overwritten by the next auto mode poll.
-    if (self.displayManager.isAutoModeOn) {
-        [self toggleAutoMode];
-    }
-
     float level = [self.brightnessManager stepDisplay:display up:up fine:fine];
+    [self.displayManager userDidSetBrightness:level]; // with auto mode on, this moves the baseline
     [OSDPresenter showBrightness:level onDisplayID:display.displayID];
     return YES;
 }
@@ -208,12 +280,15 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
 }
 
 - (void)toggleAutoMode {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if (self.displayManager.isAutoModeOn) {
         [self.displayManager stopAutoTrackingMode];
         [self.barMenu.itemArray.firstObject setTitle:@"Enable Auto Mode"];
+        [defaults setBool:NO forKey:kAutoModeDefaultsKey];
     } else {
         if ([self.displayManager startAutoTrackingMode]) {
             [self.barMenu.itemArray.firstObject setTitle:@"Disable Auto Mode"];
+            [defaults setBool:YES forKey:kAutoModeDefaultsKey];
         }
     }
 
@@ -222,12 +297,23 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
 - (void)increaseBrightness {
     NSLog(@"Increasing brightness");
     [self.brightnessManager increaseBrightness];
-
+    [self noteManualBrightnessChange];
 }
 
 - (void)decreaseBrightness {
     NSLog(@"Decrease brightness");
     [self.brightnessManager decreaseBrightness];
+    [self noteManualBrightnessChange];
+}
+
+// With auto mode on, a manual change becomes the new baseline (read back from the first controlled display).
+- (void)noteManualBrightnessChange {
+    for (HardwareDisplay *display in [self.displayManager getDisplays]) {
+        if (display.controlEnabled && display.maxBrightness > 0) {
+            [self.displayManager userDidSetBrightness:display.currentBrightness * 100.0f / display.maxBrightness];
+            return;
+        }
+    }
 }
 
 - (void)toggleDisplayControl:(NSMenuItem *)sender {

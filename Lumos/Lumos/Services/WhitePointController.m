@@ -14,6 +14,9 @@
 #define CCT_MAX 8000.0f
 #define DEAD_BAND_MIRED 8.0f     // ~150 K around 4500 K; compared in mired (1e6 / K)
 #define HOLD_SAMPLES 2           // a new target must be seen this many calls in a row
+#define RAMP_SECONDS 5.0          // a big white-point change is faded in over this long
+#define RAMP_STEP_SECONDS 0.2     // ~5 steps a second: gentle on slow DDC writes, smooth enough for a slow fade
+#define SMALL_CHANGE 0.03f        // gains moving less than this (on every channel) are applied at once
 
 // DDC gains live in the monitor, so a crash would leave it tinted. The untouched gains are kept here
 // (display identifier -> [r, g, b]) until they have been restored, and restored on the next launch.
@@ -46,9 +49,17 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
 @implementation WPState
 @end
 
-@interface WhitePointController ()
+@interface WhitePointController () {
+    float _cur[3];   // gains currently on the displays
+    float _from[3];  // ramp start
+    float _to[3];    // ramp target
+    CFAbsoluteTime _rampStart;
+    dispatch_source_t _timer;
+    BOOL _fadingOut;
+}
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, WPState *> *states;
+@property (nonatomic, copy) NSArray<HardwareDisplay *> *displays;
 @property (nonatomic, assign) float appliedMired;   // 0 = nothing applied yet
 @property (nonatomic, assign) float pendingMired;
 @property (nonatomic, assign) int pendingCount;
@@ -60,6 +71,7 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
     if (self = [super init]) {
         _queue = dispatch_queue_create("com.bearsoft.lumos.whitepoint", DISPATCH_QUEUE_SERIAL);
         _states = [NSMutableDictionary dictionary];
+        for (int i = 0; i < 3; i++) _cur[i] = 1.0f;
     }
     return self;
 }
@@ -71,6 +83,8 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
     float mired = 1e6f / MIN(MAX(kelvin, CCT_MIN), CCT_MAX);
 
     dispatch_async(self.queue, ^{
+        self.displays = displays;
+        _fadingOut = NO; // turned back on while fading out: carry on from where the fade got to
         if (self.appliedMired > 0 && fabsf(mired - self.appliedMired) <= DEAD_BAND_MIRED) {
             self.pendingCount = 0; // back inside the dead band: forget any pending change
             return;
@@ -87,28 +101,105 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
         self.pendingCount = 0;
         float gains[3];
         [self gainsForKelvin:1e6f / self.appliedMired out:gains];
-        for (HardwareDisplay *display in displays) {
-            if (display.controlEnabled) [self apply:gains toDisplay:display];
+        [self rampTo:gains];
+    });
+}
+
+/// Fades back to neutral, then restores the monitors' own settings. Does nothing when nothing is applied.
+- (void)fadeOutAndReset {
+    dispatch_async(self.queue, ^{
+        if (_fadingOut || (!_timer && !self.anythingApplied)) return;
+        _fadingOut = YES;
+        float neutral[3] = {1.0f, 1.0f, 1.0f};
+        [self rampTo:neutral];
+        if (!_timer) { // the change was small enough to apply at once
+            _fadingOut = NO;
+            [self restoreNow];
         }
     });
 }
 
+/// Immediately puts everything back (used on quit), no fade.
 - (void)reset {
     dispatch_sync(self.queue, ^{
-        for (NSNumber *key in self.states) {
-            WPState *s = self.states[key];
-            if (!s.applied) continue;
-            if (s.method == WPMethodDDC) {
-                [self writeDDC:key.unsignedIntValue r:s.origR g:s.origG b:s.origB];
-                ForgetGains(s.identifier);
-            } else if (s.method == WPMethodGamma) {
-                CGDisplayRestoreColorSyncSettings();
-            }
-            s.applied = NO;
-        }
-        self.appliedMired = 0;
-        self.pendingCount = 0;
+        [self stopTimer];
+        _fadingOut = NO;
+        [self restoreNow];
     });
+}
+
+#pragma mark Ramping (on the queue)
+
+- (BOOL)anythingApplied {
+    for (WPState *s in self.states.allValues) if (s.applied) return YES;
+    return NO;
+}
+
+- (void)rampTo:(const float[3])to {
+    float delta = 0;
+    for (int i = 0; i < 3; i++) {
+        _from[i] = _cur[i];
+        _to[i] = to[i];
+        delta = MAX(delta, fabsf(_to[i] - _from[i]));
+    }
+    if (delta < SMALL_CHANGE) {
+        [self stopTimer];
+        for (int i = 0; i < 3; i++) _cur[i] = _to[i];
+        [self applyCurrent];
+        return;
+    }
+    NSLog(@"True Tone: fading gains %.3f %.3f %.3f -> %.3f %.3f %.3f over %.0f s", _from[0], _from[1], _from[2], _to[0], _to[1], _to[2], RAMP_SECONDS);
+    _rampStart = CFAbsoluteTimeGetCurrent();
+    if (!_timer) {
+        _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
+        dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, (uint64_t)(RAMP_STEP_SECONDS * NSEC_PER_SEC), (uint64_t)(0.02 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(_timer, ^{ [self tick]; });
+        dispatch_resume(_timer);
+    }
+}
+
+- (void)stopTimer {
+    if (_timer) {
+        dispatch_source_cancel(_timer);
+        _timer = nil;
+    }
+}
+
+- (void)tick {
+    float t = MIN((float)((CFAbsoluteTimeGetCurrent() - _rampStart) / RAMP_SECONDS), 1.0f);
+    for (int i = 0; i < 3; i++) _cur[i] = _from[i] + (_to[i] - _from[i]) * t;
+    [self applyCurrent];
+    if (t >= 1.0f) {
+        [self stopTimer];
+        if (_fadingOut) {
+            _fadingOut = NO;
+            [self restoreNow];
+        }
+    }
+}
+
+- (void)applyCurrent {
+    for (HardwareDisplay *display in self.displays) {
+        if (display.controlEnabled) [self apply:_cur toDisplay:display];
+    }
+}
+
+/// Writes the original values back to every display we touched. On the queue.
+- (void)restoreNow {
+    for (NSNumber *key in self.states) {
+        WPState *s = self.states[key];
+        if (!s.applied) continue;
+        if (s.method == WPMethodDDC) {
+            [self writeDDC:key.unsignedIntValue r:s.origR g:s.origG b:s.origB];
+            ForgetGains(s.identifier);
+        } else if (s.method == WPMethodGamma) {
+            CGDisplayRestoreColorSyncSettings();
+        }
+        s.applied = NO;
+    }
+    for (int i = 0; i < 3; i++) _cur[i] = 1.0f;
+    self.appliedMired = 0;
+    self.pendingCount = 0;
 }
 
 - (void)restoreSavedGains:(NSArray<HardwareDisplay *> *)displays {
@@ -140,7 +231,7 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
 static const float kGainTable[][4] = {
     {154.0f, 1.0f, 1.000f, 1.000f},  // 6500 K and cooler: no shift (guess)
     {214.0f, 1.0f, 0.875f, 0.770f},  // ~4700 K (measured 0.899/0.756; nudged by eye: looked too green)
-    {535.0f, 1.0f, 0.890f, 0.760f},  // ~1900 K and warmer (measured 0.859/0.712; nudged by eye: looked too red)
+    {535.0f, 1.0f, 0.900f, 0.775f},  // ~1900 K and warmer (measured 0.859/0.712; nudged by eye: looked too red)
 };
 #define GAIN_TABLE_N ((int)(sizeof(kGainTable) / sizeof(kGainTable[0])))
 
@@ -210,7 +301,6 @@ static BOOL ReadGain(CGDirectDisplayID displayID, UInt8 control, UInt8 *value) {
 - (void)apply:(const float[3])gains toDisplay:(HardwareDisplay *)display {
     CGDirectDisplayID displayID = display.displayID;
     WPState *s = [self stateFor:display];
-    NSLog(@"True Tone: %.0f K -> gains %.3f %.3f %.3f", 1e6f / self.appliedMired, gains[0], gains[1], gains[2]);
 
     if (s.method == WPMethodDDC) {
         if (!s.applied) SaveGains(s.identifier, s.origR, s.origG, s.origB); // until reset, in case we crash

@@ -16,8 +16,11 @@
 /// the dead band and held for a couple of calls. Safe to call from any thread.
 - (void)updateWithColorTemperature:(float)kelvin displays:(NSArray<HardwareDisplay *> *)displays;
 
-/// Puts every touched display back to its original white point and forgets the applied state.
+/// Immediately puts every touched display back to its original white point (no fade); used on quit.
 - (void)reset;
+
+/// Fades back to neutral over a few seconds, then restores the monitors' own settings. No-op if nothing is applied.
+- (void)fadeOutAndReset;
 
 /// Manual "put my colours back": reset(), plus restore gains saved by a session that never reset them
 /// (e.g. after a crash) and clear any leftover gamma table.

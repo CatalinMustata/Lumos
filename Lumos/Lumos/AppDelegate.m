@@ -25,6 +25,8 @@
 
 @end
 
+static NSString * const kEnabledDisplaysDefaultsKey = @"EnabledDisplayIdentifiers";
+
 @implementation AppDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
@@ -93,9 +95,13 @@
         noDisplaysItem.enabled = NO;
         [self.barMenu addItem:noDisplaysItem];
     } else {
+        NSArray<NSString *> *enabledIDs = [[NSUserDefaults standardUserDefaults] stringArrayForKey:kEnabledDisplaysDefaultsKey] ?: @[];
         for (HardwareDisplay *hwDisplay in displays) {
+            hwDisplay.controlEnabled = [enabledIDs containsObject:hwDisplay.identifier];
+
             NSMenuItem *displayMenuItem = [[NSMenuItem alloc] initWithTitle:hwDisplay.name action:@selector(toggleDisplayControl:) keyEquivalent:@""];
             displayMenuItem.representedObject = hwDisplay;
+            displayMenuItem.state = hwDisplay.controlEnabled ? NSControlStateValueOn : NSControlStateValueOff;
             [self.barMenu addItem:displayMenuItem];
         }
     }
@@ -139,6 +145,22 @@
 
     display.controlEnabled = !display.controlEnabled;
     [sender setState:(display.controlEnabled ? NSControlStateValueOn : NSControlStateValueOff)];
+
+    [self saveEnabledDisplay:display];
+}
+
+// Updates the saved list for this one display only, so displays that are
+// unplugged right now keep their remembered choice.
+- (void)saveEnabledDisplay:(HardwareDisplay *)display {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSMutableArray<NSString *> *enabledIDs = [[defaults stringArrayForKey:kEnabledDisplaysDefaultsKey] mutableCopy] ?: [NSMutableArray array];
+
+    [enabledIDs removeObject:display.identifier];
+    if (display.controlEnabled) {
+        [enabledIDs addObject:display.identifier];
+    }
+
+    [defaults setObject:enabledIDs forKey:kEnabledDisplaysDefaultsKey];
 }
 
 

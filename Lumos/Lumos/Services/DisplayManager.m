@@ -8,6 +8,8 @@
 
 #import "DisplayManager.h"
 #import <AppKit/NSScreen.h>
+#import <CoreGraphics/CGDisplayConfiguration.h>
+#import <IOKit/graphics/IOGraphicsLib.h>
 
 #define TRACKING_UPDATE_INTERVAL 2.0f
 
@@ -103,7 +105,7 @@
 
 - (void)getLidDisplay {
     CFMutableDictionaryRef matching = IOServiceMatching("IODisplayConnect");
-    _lidDisplay = IOServiceGetMatchingService(kIOMasterPortDefault, matching);
+    _lidDisplay = IOServiceGetMatchingService(kIOMainPortDefault, matching);
 
     if (!_lidDisplay) {
         NSLog(@"Failed to find a MacBook lid display");

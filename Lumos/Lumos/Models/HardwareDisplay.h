@@ -7,10 +7,13 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CGDirectDisplay.h>
 
 @interface HardwareDisplay : NSObject
 
 @property (nonatomic, strong, readonly) NSString *name;
+/// Stable key for this monitor (vendor-model-serial), used to remember settings across launches.
+@property (nonatomic, copy, readonly) NSString *identifier;
 @property (nonatomic, assign, readonly) NSSize size;
 @property (nonatomic, assign, readonly) BOOL isHighDPI;
 @property (nonatomic, assign, readonly) int rotation;

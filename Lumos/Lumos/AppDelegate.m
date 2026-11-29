@@ -11,13 +11,17 @@
 #import "DisplayManager.h"
 #import "ShortcutManager.h"
 #import "BrightnessManager.h"
+#import "MediaKeyTap.h"
+#import "OSDPresenter.h"
 
-@interface AppDelegate ()
+@interface AppDelegate () <NSMenuDelegate>
 
 @property (nonatomic, strong) NSStatusItem *appStatusItem;
 
 @property (nonatomic, strong) NSMenu *barMenu;
 @property (nonatomic, strong) NSMenuItem *autoModeMenuItem;
+@property (nonatomic, strong) NSMenuItem *brightnessKeysMenuItem;
+@property (nonatomic, strong) MediaKeyTap *mediaKeyTap;
 
 @property (nonatomic, strong) DisplayManager *displayManager;
 @property (nonatomic, strong) ShortcutManager *shortcutManager;
@@ -26,6 +30,7 @@
 @end
 
 static NSString * const kEnabledDisplaysDefaultsKey = @"EnabledDisplayIdentifiers";
+static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
 
 @implementation AppDelegate
 
@@ -63,6 +68,8 @@ static NSString * const kEnabledDisplaysDefaultsKey = @"EnabledDisplayIdentifier
     self.displayManager.delegate = self.brightnessManager;
 
     self.appStatusItem.menu = self.barMenu;
+
+    [self setUpBrightnessKeys];
 }
 
 #pragma mark Private
@@ -76,6 +83,7 @@ static NSString * const kEnabledDisplaysDefaultsKey = @"EnabledDisplayIdentifier
 
 - (void)buildMenu {
     self.barMenu = [[NSMenu alloc] init];
+    self.barMenu.delegate = self;
 
     [self.barMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Enable Auto Mode" action:@selector(toggleAutoMode) keyEquivalent:@""]];
 
@@ -87,6 +95,9 @@ static NSString * const kEnabledDisplaysDefaultsKey = @"EnabledDisplayIdentifier
     NSMenuItem *decreaseBrightnessItem = [[NSMenuItem alloc] initWithTitle:@"Decrease Brightness" action:@selector(decreaseBrightness) keyEquivalent:@"-"];
     decreaseBrightnessItem.keyEquivalentModifierMask = NSEventModifierFlagShift | NSEventModifierFlagControl;
     [self.barMenu addItem:decreaseBrightnessItem];
+
+    self.brightnessKeysMenuItem = [[NSMenuItem alloc] initWithTitle:@"Use Brightness Keys" action:@selector(toggleBrightnessKeys) keyEquivalent:@""];
+    [self.barMenu addItem:self.brightnessKeysMenuItem];
 
     [self.barMenu addItem:NSMenuItem.separatorItem];
     NSArray<HardwareDisplay *> *displays = [self.displayManager getDisplays];
@@ -107,6 +118,69 @@ static NSString * const kEnabledDisplaysDefaultsKey = @"EnabledDisplayIdentifier
     }
     [self.barMenu addItem:NSMenuItem.separatorItem];
     [self.barMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Quit" action:@selector(quit) keyEquivalent:@""]];
+}
+
+#pragma mark Brightness keys
+
+- (void)setUpBrightnessKeys {
+    [[NSUserDefaults standardUserDefaults] registerDefaults:@{kBrightnessKeysDefaultsKey: @YES}];
+
+    self.mediaKeyTap = [[MediaKeyTap alloc] init];
+    __weak typeof(self) weakSelf = self;
+    self.mediaKeyTap.handler = ^BOOL(BOOL up, BOOL fine) {
+        return [weakSelf handleBrightnessKeyUp:up fine:fine];
+    };
+
+    [self updateBrightnessKeyTap];
+}
+
+// Starts or stops the tap to match the saved preference, and refreshes the menu item.
+- (void)updateBrightnessKeyTap {
+    BOOL wanted = [[NSUserDefaults standardUserDefaults] boolForKey:kBrightnessKeysDefaultsKey];
+
+    if (wanted) {
+        [self.mediaKeyTap start];
+    } else {
+        [self.mediaKeyTap stop];
+    }
+
+    BOOL needsAccess = wanted && !self.mediaKeyTap.isRunning;
+    self.brightnessKeysMenuItem.title = needsAccess ? @"Use Brightness Keys (grant Accessibility access)" : @"Use Brightness Keys";
+    self.brightnessKeysMenuItem.state = wanted ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)toggleBrightnessKeys {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+
+    // Enabled but not running means Accessibility access is missing: take them to the settings pane.
+    if ([defaults boolForKey:kBrightnessKeysDefaultsKey] && !self.mediaKeyTap.isRunning) {
+        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+        [[NSWorkspace sharedWorkspace] openURL:url];
+        return;
+    }
+
+    [defaults setBool:![defaults boolForKey:kBrightnessKeysDefaultsKey] forKey:kBrightnessKeysDefaultsKey];
+    [self updateBrightnessKeyTap];
+}
+
+// Returns YES when Lumos adjusted an enabled external display under the cursor.
+- (BOOL)handleBrightnessKeyUp:(BOOL)up fine:(BOOL)fine {
+    HardwareDisplay *display = [self.brightnessManager controlledDisplayUnderCursor];
+    if (!display) return NO;
+
+    // A manual change would be overwritten by the next auto mode poll.
+    if (self.displayManager.isAutoModeOn) {
+        [self toggleAutoMode];
+    }
+
+    float level = [self.brightnessManager stepDisplay:display up:up fine:fine];
+    [OSDPresenter showBrightness:level onDisplayID:display.displayID];
+    return YES;
+}
+
+// Retry when the menu opens, so granting Accessibility access takes effect without a relaunch.
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [self updateBrightnessKeyTap];
 }
 
 - (void)quit {

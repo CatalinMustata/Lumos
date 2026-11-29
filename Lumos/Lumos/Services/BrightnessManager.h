@@ -19,4 +19,11 @@
 
 - (void)setBrightnessTo:(int)value;
 
+/// The enabled external display the mouse cursor is on, or nil (built-in screen, uncontrolled display).
+- (HardwareDisplay *)controlledDisplayUnderCursor;
+
+/// Steps one display like the system brightness keys do (1/16 steps, quarter steps when `fine`).
+/// Returns the new level, 0-100.
+- (float)stepDisplay:(HardwareDisplay *)display up:(BOOL)up fine:(BOOL)fine;
+
 @end

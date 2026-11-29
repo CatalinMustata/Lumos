@@ -13,6 +13,7 @@
 		E601D7962078A4EF0061C257 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = E601D7952078A4EF0061C257 /* main.m */; };
 		E635FA03207C000000E9BCB3 /* MediaKeyTap.m in Sources */ = {isa = PBXBuildFile; fileRef = E635FA02207C000000E9BCB3 /* MediaKeyTap.m */; };
 		E635FA13207C000000E9BCB3 /* OSDPresenter.m in Sources */ = {isa = PBXBuildFile; fileRef = E635FA12207C000000E9BCB3 /* OSDPresenter.m */; };
+		E635FA23207C000000E9BCB3 /* AmbientLightSensor.m in Sources */ = {isa = PBXBuildFile; fileRef = E635FA22207C000000E9BCB3 /* AmbientLightSensor.m */; };
 		E635F990207B71DF00E9BCB3 /* ShortcutManager.m in Sources */ = {isa = PBXBuildFile; fileRef = E635F98F207B71DF00E9BCB3 /* ShortcutManager.m */; };
 		E635F994207B732C00E9BCB3 /* GlobalShortcut.m in Sources */ = {isa = PBXBuildFile; fileRef = E635F993207B732C00E9BCB3 /* GlobalShortcut.m */; };
 		E635F997207B9FBC00E9BCB3 /* BrightnessManager.m in Sources */ = {isa = PBXBuildFile; fileRef = E635F996207B9FBC00E9BCB3 /* BrightnessManager.m */; };
@@ -34,6 +35,8 @@
 		E635FA02207C000000E9BCB3 /* MediaKeyTap.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MediaKeyTap.m; sourceTree = "<group>"; };
 		E635FA11207C000000E9BCB3 /* OSDPresenter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = OSDPresenter.h; sourceTree = "<group>"; };
 		E635FA12207C000000E9BCB3 /* OSDPresenter.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = OSDPresenter.m; sourceTree = "<group>"; };
+		E635FA21207C000000E9BCB3 /* AmbientLightSensor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AmbientLightSensor.h; sourceTree = "<group>"; };
+		E635FA22207C000000E9BCB3 /* AmbientLightSensor.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AmbientLightSensor.m; sourceTree = "<group>"; };
 		E635F98E207B71DF00E9BCB3 /* ShortcutManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ShortcutManager.h; sourceTree = "<group>"; };
 		E635F98F207B71DF00E9BCB3 /* ShortcutManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShortcutManager.m; sourceTree = "<group>"; };
 		E635F992207B732C00E9BCB3 /* GlobalShortcut.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GlobalShortcut.h; sourceTree = "<group>"; };
@@ -127,6 +130,8 @@
 				E635FA02207C000000E9BCB3 /* MediaKeyTap.m */,
 				E635FA11207C000000E9BCB3 /* OSDPresenter.h */,
 				E635FA12207C000000E9BCB3 /* OSDPresenter.m */,
+				E635FA21207C000000E9BCB3 /* AmbientLightSensor.h */,
+				E635FA22207C000000E9BCB3 /* AmbientLightSensor.m */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -224,6 +229,7 @@
 				E635F990207B71DF00E9BCB3 /* ShortcutManager.m in Sources */,
 				E635FA03207C000000E9BCB3 /* MediaKeyTap.m in Sources */,
 				E635FA13207C000000E9BCB3 /* OSDPresenter.m in Sources */,
+				E635FA23207C000000E9BCB3 /* AmbientLightSensor.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

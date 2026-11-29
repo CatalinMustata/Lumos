@@ -7,11 +7,14 @@
 //
 
 #import "DisplayManager.h"
+#import "AmbientLightSensor.h"
 #import <AppKit/NSScreen.h>
 #import <CoreGraphics/CGDisplayConfiguration.h>
 #import <IOKit/graphics/IOGraphicsLib.h>
 
 #define TRACKING_UPDATE_INTERVAL 2.0f
+
+NSString * const DisplayManagerAutoModeDidStopNotification = @"DisplayManagerAutoModeDidStopNotification";
 
 @interface DisplayManager()
 
@@ -22,6 +25,11 @@
 @property (nonatomic, assign) BOOL autoModeOn;
 
 @property (nonatomic, strong) NSThread *trackingThread;
+
+@property (nonatomic, strong) AmbientLightSensor *lightSensor;
+
+/// Last brightness pushed to the delegate while tracking, or -1 before the first push.
+@property (nonatomic, assign) int lastTrackedBrightness;
 
 @end
 
@@ -34,6 +42,7 @@
         [self getExternalDisplays];
 
         _autoModeOn = NO;
+        _lightSensor = [[AmbientLightSensor alloc] init];
     }
 
     return self;
@@ -66,22 +75,41 @@
 }
 
 - (void)doTracking {
-    UInt8 mainDisplayBrightness = [self readLidBrightness];
+    // The light sensor is the primary source; the built-in screen is only followed when there is no sensor.
+    UInt8 mainDisplayBrightness;
+    if (self.lightSensor.hasFreshReading) {
+        mainDisplayBrightness = [self.lightSensor targetBrightness];
+    } else if (self.lightSensor.isDevicePresent) {
+        return; // sensor plugged in but no reading yet (just connected or stalled): keep the current brightness
+    } else if (self.lidDisplay) {
+        mainDisplayBrightness = [self readLidBrightness];
+    } else {
+        NSLog(@"No light sensor and no lid display, turning auto mode off");
+        [self stopAutoTrackingMode];
+        [[NSNotificationCenter defaultCenter] postNotificationName:DisplayManagerAutoModeDidStopNotification object:self];
+        return;
+    }
+
+    // Only talk to the monitors (DDC is slow) when the target actually changed.
+    if (mainDisplayBrightness == self.lastTrackedBrightness) return;
+    self.lastTrackedBrightness = mainDisplayBrightness;
 
     if (self.delegate) [self.delegate displayManager:self didTrackBrightnessChangeTo:mainDisplayBrightness];
 }
 
 - (BOOL)startAutoTrackingMode {
-    if (!self.lidDisplay) {
-        NSLog(@"No lid display available, cannot start auto mode");
+    if (!self.lidDisplay && !self.lightSensor.isDevicePresent) {
+        NSLog(@"No light sensor or lid display available, cannot start auto mode");
         return NO;
     }
 
     self.autoModeOn = YES;
+    self.lastTrackedBrightness = -1;
     for (HardwareDisplay *display in self.displays) {
         display.isAutoManaged = YES;
     }
 
+    [self.lightSensor start];
     [self initAutoTrackingThread];
     [self.trackingThread start];
 
@@ -95,6 +123,7 @@
     }
 
     self.trackingThread = nil;
+    [self.lightSensor stop];
 }
 
 - (BOOL)isAutoModeOn {

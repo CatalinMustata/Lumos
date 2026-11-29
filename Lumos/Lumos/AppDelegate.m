@@ -63,6 +63,10 @@ static NSString * const kBrightnessKeysDefaultsKey = @"BrightnessKeysEnabled";
 
     [self buildMenu];
 
+    [[NSNotificationCenter defaultCenter] addObserverForName:DisplayManagerAutoModeDidStopNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        [self.barMenu.itemArray.firstObject setTitle:@"Enable Auto Mode"];
+    }];
+
     self.brightnessManager = [[BrightnessManager alloc] init];
     [self.brightnessManager setDisplayManager:self.displayManager];
     self.displayManager.delegate = self.brightnessManager;

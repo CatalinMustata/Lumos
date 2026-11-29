@@ -74,6 +74,9 @@
     t = MIN(MAX(t, 0.f), 1.f);
     float target = BRIGHTNESS_FLOOR + t * (100.f - BRIGHTNESS_FLOOR);
     self.smoothed = self.smoothed < 0 ? target : self.smoothed + SMOOTHING * (target - self.smoothed);
+#ifdef DEBUG
+    NSLog(@"Light sensor: target brightness %.1f%% (smoothed %.1f%%)", target, self.smoothed);
+#endif
     return (UInt8)lroundf(self.smoothed);
 }
 
@@ -142,6 +145,9 @@
     self.lux = [msg[@"lux"] floatValue];
     self.colorTemperature = [msg[@"cct"] floatValue];
     self.lastSample = [NSDate date];
+#ifdef DEBUG
+    NSLog(@"Light sensor: %.2f lux, %.0f K (rgbc %@/%@/%@/%@)", self.lux, self.colorTemperature, msg[@"r"], msg[@"g"], msg[@"b"], msg[@"c"]);
+#endif
 }
 
 @end

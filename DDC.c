@@ -10,8 +10,11 @@
 #include <IOKit/graphics/IOGraphicsLib.h>
 #include <ApplicationServices/ApplicationServices.h>
 #include "DDC.h"
+#include <dlfcn.h>
+#include <string.h>
+#include <unistd.h>
 
-#define kMaxRequests 10
+#define kMaxRequests 20
 
 /*
  
@@ -24,7 +27,7 @@ static io_service_t IOFramebufferPortFromCGDisplayID(CGDirectDisplayID displayID
     io_iterator_t iter;
     io_service_t serv, servicePort = 0;
     
-    kern_return_t err = IOServiceGetMatchingServices(kIOMasterPortDefault, IOServiceMatching(IOFRAMEBUFFER_CONFORMSTO), &iter);
+    kern_return_t err = IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(IOFRAMEBUFFER_CONFORMSTO), &iter);
     
     if (err != KERN_SUCCESS)
         return 0;
@@ -102,7 +105,7 @@ static io_service_t IOFramebufferPortFromCGDisplayID(CGDirectDisplayID displayID
     return servicePort;
 }
 
-dispatch_semaphore_t DisplayQueue(CGDirectDisplayID displayID) {
+static dispatch_semaphore_t DisplayQueue(CGDirectDisplayID displayID) {
     static UInt64 queueCount = 0;
     static struct DDCQueue {CGDirectDisplayID id; dispatch_semaphore_t queue;} *queues = NULL;
     dispatch_semaphore_t queue = NULL;
@@ -121,7 +124,7 @@ dispatch_semaphore_t DisplayQueue(CGDirectDisplayID displayID) {
     return queue;
 }
 
-bool DisplayRequest(CGDirectDisplayID displayID, IOI2CRequest *request) {
+static bool DisplayRequest(CGDirectDisplayID displayID, IOI2CRequest *request) {
     dispatch_semaphore_t queue = DisplayQueue(displayID);
     dispatch_semaphore_wait(queue, DISPATCH_TIME_FOREVER);
     bool result = false;
@@ -153,7 +156,7 @@ bool DisplayRequest(CGDirectDisplayID displayID, IOI2CRequest *request) {
     return result && request->result == KERN_SUCCESS;
 }
 
-bool DDCWrite(CGDirectDisplayID displayID, struct DDCWriteCommand *write) {
+static __attribute__((unused)) bool FramebufferDDCWrite(CGDirectDisplayID displayID, struct DDCWriteCommand *write) {
     IOI2CRequest    request;
     UInt8           data[128];
 
@@ -181,7 +184,7 @@ bool DDCWrite(CGDirectDisplayID displayID, struct DDCWriteCommand *write) {
     return result;
 }
 
-bool DDCRead(CGDirectDisplayID displayID, struct DDCReadCommand *read) {
+static __attribute__((unused)) bool FramebufferDDCRead(CGDirectDisplayID displayID, struct DDCReadCommand *read) {
     IOI2CRequest request;
     UInt8 reply_data[11] = {};
     bool result = false;
@@ -257,7 +260,7 @@ UInt32 SupportedTransactionType() {
     io_iterator_t   io_objects;
     io_service_t    io_service;
     
-    kr = IOServiceGetMatchingServices(kIOMasterPortDefault,
+    kr = IOServiceGetMatchingServices(kIOMainPortDefault,
                                       IOServiceNameMatching("IOFramebufferI2CInterface"), &io_objects);
     
     if (kr != KERN_SUCCESS) {
@@ -354,7 +357,7 @@ UInt32 SupportedTransactionType() {
 }
 
 
-bool EDIDTest(CGDirectDisplayID displayID, struct EDID *edid) {
+static __attribute__((unused)) bool FramebufferEDIDTest(CGDirectDisplayID displayID, struct EDID *edid) {
     IOI2CRequest request = {};
 /*! from https://opensource.apple.com/source/IOGraphics/IOGraphics-513.1/IOGraphicsFamily/IOKit/i2c/IOI2CInterface.h.auto.html
  *  not in https://developer.apple.com/reference/kernel/1659924-ioi2cinterface.h/ioi2crequest?changes=latest_beta&language=objc
@@ -411,4 +414,265 @@ bool EDIDTest(CGDirectDisplayID displayID, struct EDID *edid) {
         sum += data[i++];
     }
     return !sum;
+}
+
+
+#pragma mark - Apple Silicon (IOAVService)
+
+/*
+ Apple Silicon Macs have no IOFramebuffer I2C interfaces. External displays are
+ driven by the DCP co-processor, and each external port shows up in the IORegistry
+ as a "DCPAVServiceProxy" whose IOAVService lets user space do I2C over DDC.
+
+ IOAVService is a private API in IOKit.framework, so the symbols are looked up with
+ dlsym at runtime instead of being linked. If Apple removes them, DDC simply fails
+ instead of the app refusing to launch.
+
+ The registry layout and DDC framing below follow what open-source tools such as
+ MonitorControl and m1ddc do. They are not documented by Apple.
+ */
+
+typedef CFTypeRef IOAVServiceRef;
+typedef IOAVServiceRef (*IOAVServiceCreateWithServiceFn)(CFAllocatorRef allocator, io_service_t service);
+typedef IOReturn (*IOAVServiceReadI2CFn)(IOAVServiceRef service, uint32_t chipAddress, uint32_t offset, void *outputBuffer, uint32_t outputBufferSize);
+typedef IOReturn (*IOAVServiceWriteI2CFn)(IOAVServiceRef service, uint32_t chipAddress, uint32_t dataAddress, void *inputBuffer, uint32_t inputBufferSize);
+
+static IOAVServiceCreateWithServiceFn pIOAVServiceCreateWithService;
+static IOAVServiceReadI2CFn pIOAVServiceReadI2C;
+static IOAVServiceWriteI2CFn pIOAVServiceWriteI2C;
+
+#define kAVDDCChipAddress   0x37    // DDC/CI 7-bit address (0x6E >> 1)
+#define kAVDDCDataAddress   0x51    // DDC/CI "source address" byte, sent as the I2C sub-address
+#define kAVEDIDChipAddress  0x50    // EDID EEPROM 7-bit address (0xA0 >> 1)
+#define kAVWriteCycles      2       // GUESS: some monitors drop the first write, MonitorControl sends twice
+#define kAVReplyDelayUs     50000   // GUESS: time the monitor needs before a reply can be read
+
+static bool LoadIOAVService(void) {
+    static dispatch_once_t once;
+    static bool loaded = false;
+    dispatch_once(&once, ^{
+        void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+        if (!iokit) return;
+        pIOAVServiceCreateWithService = (IOAVServiceCreateWithServiceFn)dlsym(iokit, "IOAVServiceCreateWithService");
+        pIOAVServiceReadI2C = (IOAVServiceReadI2CFn)dlsym(iokit, "IOAVServiceReadI2C");
+        pIOAVServiceWriteI2C = (IOAVServiceWriteI2CFn)dlsym(iokit, "IOAVServiceWriteI2C");
+        loaded = pIOAVServiceCreateWithService && pIOAVServiceReadI2C && pIOAVServiceWriteI2C;
+        if (!loaded) printf("E: IOAVService symbols not found in IOKit\n");
+    });
+    return loaded;
+}
+
+static CFIndex NumberFromDict(CFDictionaryRef dict, CFStringRef key) {
+    CFIndex value = 0;
+    CFTypeRef ref = dict ? CFDictionaryGetValue(dict, key) : NULL;
+    if (ref && CFGetTypeID(ref) == CFNumberGetTypeID())
+        CFNumberGetValue((CFNumberRef)ref, kCFNumberCFIndexType, &value);
+    return value;
+}
+
+/*
+ Walk the whole service plane in order. A framebuffer node ("AppleCLCD2", or
+ "IOMobileFramebufferShim" on older macOS 11 builds) carries the monitor's
+ identity in DisplayAttributes > ProductAttributes. The DCPAVServiceProxy that
+ follows it in the walk is the AV service for that same port.
+
+ Matching to the CGDisplay uses vendor, product and serial, the same keys the
+ Intel path uses. GUESS: if two identical monitors report serial 0 this picks
+ the first, the same limitation the Intel path has. If nothing matches and
+ there is exactly one external AV service, that one is used.
+ */
+static IOAVServiceRef AVServiceForDisplay(CGDirectDisplayID displayID) {
+    if (!LoadIOAVService() || CGDisplayIsBuiltin(displayID)) return NULL;
+
+    io_iterator_t iter;
+    io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
+    kern_return_t err = IORegistryEntryCreateIterator(root, kIOServicePlane, kIORegistryIterateRecursively, &iter);
+    IOObjectRelease(root);
+    if (err != KERN_SUCCESS) return NULL;
+
+    CFIndex wantVendor = CGDisplayVendorNumber(displayID);
+    CFIndex wantProduct = CGDisplayModelNumber(displayID);
+    CFIndex wantSerial = CGDisplaySerialNumber(displayID);
+
+    bool lastFramebufferMatches = false;
+    IOAVServiceRef match = NULL;
+    IOAVServiceRef onlyExternal = NULL;
+    int externalCount = 0;
+
+    io_registry_entry_t entry;
+    while (!match && (entry = IOIteratorNext(iter)) != MACH_PORT_NULL) {
+        io_name_t name = {0};
+        IORegistryEntryGetName(entry, name);
+
+        if (strcmp(name, "AppleCLCD2") == 0 || strcmp(name, "IOMobileFramebufferShim") == 0) {
+            lastFramebufferMatches = false;
+            CFTypeRef attrs = IORegistryEntryCreateCFProperty(entry, CFSTR("DisplayAttributes"), kCFAllocatorDefault, kNilOptions);
+            if (attrs && CFGetTypeID(attrs) == CFDictionaryGetTypeID()) {
+                CFTypeRef product = CFDictionaryGetValue((CFDictionaryRef)attrs, CFSTR("ProductAttributes"));
+                if (product && CFGetTypeID(product) == CFDictionaryGetTypeID()) {
+                    CFDictionaryRef p = (CFDictionaryRef)product;
+                    CFIndex vendor = NumberFromDict(p, CFSTR("LegacyManufacturerID"));
+                    CFIndex productID = NumberFromDict(p, CFSTR("ProductID"));
+                    CFIndex serial = NumberFromDict(p, CFSTR("SerialNumber"));
+#ifdef DEBUG
+                    printf("D: framebuffer %s VN:%ld PN:%ld SN:%ld\n", name, vendor, productID, serial);
+#endif
+                    lastFramebufferMatches = (vendor == wantVendor && productID == wantProduct && serial == wantSerial);
+                }
+            }
+            if (attrs) CFRelease(attrs);
+        } else if (strcmp(name, "DCPAVServiceProxy") == 0) {
+            CFTypeRef location = IORegistryEntryCreateCFProperty(entry, CFSTR("Location"), kCFAllocatorDefault, kNilOptions);
+            bool external = location && CFGetTypeID(location) == CFStringGetTypeID() &&
+                            CFStringCompare((CFStringRef)location, CFSTR("External"), 0) == kCFCompareEqualTo;
+            if (location) CFRelease(location);
+
+            if (external) {
+                IOAVServiceRef service = pIOAVServiceCreateWithService(kCFAllocatorDefault, entry);
+                if (service) {
+                    externalCount++;
+                    if (lastFramebufferMatches) {
+                        match = service;
+                    } else if (!onlyExternal) {
+                        onlyExternal = service;
+                    } else {
+                        CFRelease(service);
+                    }
+                }
+            }
+            lastFramebufferMatches = false;
+        }
+        IOObjectRelease(entry);
+    }
+    IOObjectRelease(iter);
+
+    if (match) {
+        if (onlyExternal) CFRelease(onlyExternal);
+        return match;
+    }
+    if (onlyExternal && externalCount == 1) return onlyExternal;   // GUESS: fallback for a single monitor
+    if (onlyExternal) CFRelease(onlyExternal);
+    printf("E: no IOAVService found for display %u\n", displayID);
+    return NULL;
+}
+
+// Sends one DDC/CI message (the part after the 0x51 source byte) and, if replyBytes > 0, reads the reply.
+static bool AVDDCTransaction(CGDirectDisplayID displayID, const UInt8 *message, UInt8 length, UInt8 *reply, UInt32 replyBytes) {
+    dispatch_semaphore_t queue = DisplayQueue(displayID);
+    dispatch_semaphore_wait(queue, DISPATCH_TIME_FOREVER);
+
+    bool result = false;
+    IOAVServiceRef service = AVServiceForDisplay(displayID);
+    if (service) {
+        // Packet: [0x80 | length, message..., checksum]. The checksum covers the
+        // destination (0x6E) and source (0x51) bytes, which IOAVService sends for us.
+        UInt8 packet[40] = {0};
+        packet[0] = 0x80 | length;
+        memcpy(&packet[1], message, length);
+        UInt8 checksum = 0x6E ^ kAVDDCDataAddress;
+        for (int i = 0; i <= length; i++) checksum ^= packet[i];
+        packet[length + 1] = checksum;
+
+        IOReturn ret = kIOReturnError;
+        for (int i = 0; i < kAVWriteCycles; i++) {
+            usleep(10000);
+            ret = pIOAVServiceWriteI2C(service, kAVDDCChipAddress, kAVDDCDataAddress, packet, length + 2);
+        }
+        result = (ret == kIOReturnSuccess);
+
+        if (result && replyBytes > 0) {
+            usleep(kAVReplyDelayUs);
+            ret = pIOAVServiceReadI2C(service, kAVDDCChipAddress, 0, reply, replyBytes);
+            result = (ret == kIOReturnSuccess);
+        }
+        if (ret != kIOReturnSuccess) printf("E: IOAVService I2C error 0x%x\n", ret);
+        CFRelease(service);
+    }
+
+    usleep(20000);  // DDC/CI asks for a gap between messages
+    dispatch_semaphore_signal(queue);
+    return result;
+}
+
+static __attribute__((unused)) bool AVDDCWrite(CGDirectDisplayID displayID, struct DDCWriteCommand *write) {
+    UInt8 message[4] = {0x03, write->control_id, (write->new_value) >> 8, write->new_value & 255};
+    return AVDDCTransaction(displayID, message, sizeof(message), NULL, 0);
+}
+
+static __attribute__((unused)) bool AVDDCRead(CGDirectDisplayID displayID, struct DDCReadCommand *read) {
+    UInt8 message[2] = {0x01, read->control_id};
+    UInt8 reply[11] = {0};
+
+    // Reply layout matches the Intel path: 6E 88 02 result vcp type maxH maxL curH curL checksum.
+    for (int i = 1; i <= kMaxRequests; i++) {
+        memset(reply, 0, sizeof(reply));
+        bool ok = AVDDCTransaction(displayID, message, sizeof(message), reply, sizeof(reply));
+        UInt8 checksum = 0x50;   // 0x6F ^ 0x51 ^ 0x6E: reply is read from 0x6F with source 0x6E in reply[0]
+        for (int b = 0; b < 10; b++) checksum ^= reply[b];
+
+        if (ok && reply[2] == 0x02 && reply[3] == 0x00 && reply[4] == read->control_id && reply[10] == checksum) {
+            if (i > 1) printf("D: Tries required to get data: %d \n", i);
+            read->success = true;
+            read->max_value = reply[7];
+            read->current_value = reply[9];
+            return true;
+        }
+        usleep(40000);
+    }
+
+    read->success = false;
+    read->max_value = 0;
+    read->current_value = 0;
+    printf("E: No data after %d tries! \n", kMaxRequests);
+    return false;
+}
+
+// GUESS: reading the EDID EEPROM over IOAVService at 0x50 works on the monitors
+// MonitorControl users report, but not on every adapter or dock.
+static __attribute__((unused)) bool AVEDIDTest(CGDirectDisplayID displayID, struct EDID *edid) {
+    dispatch_semaphore_t queue = DisplayQueue(displayID);
+    dispatch_semaphore_wait(queue, DISPATCH_TIME_FOREVER);
+
+    bool result = false;
+    UInt8 data[128] = {0};
+    IOAVServiceRef service = AVServiceForDisplay(displayID);
+    if (service) {
+        result = pIOAVServiceReadI2C(service, kAVEDIDChipAddress, 0x00, data, sizeof(data)) == kIOReturnSuccess;
+        CFRelease(service);
+    }
+    dispatch_semaphore_signal(queue);
+    if (!result) return false;
+
+    UInt8 sum = 0;
+    for (int i = 0; i < 128; i++) sum += data[i];
+    if (sum != 0) return false;
+    if (edid) memcpy(edid, data, sizeof(data));
+    return true;
+}
+
+#pragma mark - Public API
+
+// Apple Silicon builds use IOAVService. Intel builds keep the IOFramebuffer I2C path.
+bool DDCWrite(CGDirectDisplayID displayID, struct DDCWriteCommand *write) {
+#if defined(__arm64__)
+    return AVDDCWrite(displayID, write);
+#else
+    return FramebufferDDCWrite(displayID, write);
+#endif
+}
+
+bool DDCRead(CGDirectDisplayID displayID, struct DDCReadCommand *read) {
+#if defined(__arm64__)
+    return AVDDCRead(displayID, read);
+#else
+    return FramebufferDDCRead(displayID, read);
+#endif
+}
+
+bool EDIDTest(CGDirectDisplayID displayID, struct EDID *edid) {
+#if defined(__arm64__)
+    return AVEDIDTest(displayID, edid);
+#else
+    return FramebufferEDIDTest(displayID, edid);
+#endif
 }

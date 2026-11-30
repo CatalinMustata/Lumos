@@ -248,7 +248,7 @@ static __attribute__((unused)) bool FramebufferDDCRead(CGDirectDisplayID display
     return result;
 }
 
-UInt32 SupportedTransactionType() {
+UInt32 SupportedTransactionType(void) {
    /*
      With my setup (Intel HD4600 via displaylink to 'DELL U2515H') the original app failed to read ddc and freezes my system.
      This happens because AppleIntelFramebuffer do not support kIOI2CDDCciReplyTransactionType.
@@ -359,7 +359,7 @@ UInt32 SupportedTransactionType() {
 
 static __attribute__((unused)) bool FramebufferEDIDTest(CGDirectDisplayID displayID, struct EDID *edid) {
     IOI2CRequest request = {};
-/*! from https://opensource.apple.com/source/IOGraphics/IOGraphics-513.1/IOGraphicsFamily/IOKit/i2c/IOI2CInterface.h.auto.html
+/* from https://opensource.apple.com/source/IOGraphics/IOGraphics-513.1/IOGraphicsFamily/IOKit/i2c/IOI2CInterface.h.auto.html
  *  not in https://developer.apple.com/reference/kernel/1659924-ioi2cinterface.h/ioi2crequest?changes=latest_beta&language=objc
  * @struct IOI2CRequest
  * @abstract A structure defining an I2C bus transaction.

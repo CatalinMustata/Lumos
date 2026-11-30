@@ -44,6 +44,7 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
 @property (nonatomic, assign) WPMethod method;
 @property (nonatomic, assign) UInt8 origR, origG, origB;
 @property (nonatomic, assign) BOOL applied;
+@property (nonatomic, assign) UInt8 lastR, lastG, lastB; // what we last wrote (DDC), to skip repeats
 @property (nonatomic, copy) NSString *identifier;
 @end
 @implementation WPState
@@ -84,7 +85,9 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
 
     dispatch_async(self.queue, ^{
         self.displays = displays;
-        _fadingOut = NO; // turned back on while fading out: carry on from where the fade got to
+        self->_fadingOut = NO; // turned back on while fading out: carry on from where the fade got to
+        // Resume after the monitor switched back to this Mac (skips displays that are already up to date).
+        if (!self->_timer && self.appliedMired > 0) [self applyCurrent];
         if (self.appliedMired > 0 && fabsf(mired - self.appliedMired) <= DEAD_BAND_MIRED) {
             self.pendingCount = 0; // back inside the dead band: forget any pending change
             return;
@@ -108,12 +111,12 @@ typedef NS_ENUM(NSInteger, WPMethod) { WPMethodNone = 0, WPMethodDDC, WPMethodGa
 /// Fades back to neutral, then restores the monitors' own settings. Does nothing when nothing is applied.
 - (void)fadeOutAndReset {
     dispatch_async(self.queue, ^{
-        if (_fadingOut || (!_timer && !self.anythingApplied)) return;
-        _fadingOut = YES;
+        if (self->_fadingOut || (!self->_timer && !self.anythingApplied)) return;
+        self->_fadingOut = YES;
         float neutral[3] = {1.0f, 1.0f, 1.0f};
         [self rampTo:neutral];
-        if (!_timer) { // the change was small enough to apply at once
-            _fadingOut = NO;
+        if (!self->_timer) { // the change was small enough to apply at once
+            self->_fadingOut = NO;
             [self restoreNow];
         }
     });
@@ -303,9 +306,23 @@ static BOOL ReadGain(CGDirectDisplayID displayID, UInt8 control, UInt8 *value) {
     WPState *s = [self stateFor:display];
 
     if (s.method == WPMethodDDC) {
+        // RGB gains belong to the monitor, not to an input. While it shows another computer, our tint would
+        // be on that computer's picture: put the user's own gains back once, and stay away until it's ours again.
+        if (![display isOnOwnInput]) {
+            if (s.applied) {
+                NSLog(@"True Tone: %@ is showing another input, restoring its RGB gains and pausing", display.name);
+                [self writeDDC:displayID r:s.origR g:s.origG b:s.origB];
+                ForgetGains(s.identifier);
+                s.applied = NO;
+            }
+            return;
+        }
+        UInt8 r = (UInt8)lroundf(s.origR * gains[0]), g = (UInt8)lroundf(s.origG * gains[1]), b = (UInt8)lroundf(s.origB * gains[2]);
+        if (s.applied && r == s.lastR && g == s.lastG && b == s.lastB) return; // already there
         if (!s.applied) SaveGains(s.identifier, s.origR, s.origG, s.origB); // until reset, in case we crash
         // Scale the monitor's own gains down from where the user had them.
-        [self writeDDC:displayID r:(UInt8)lroundf(s.origR * gains[0]) g:(UInt8)lroundf(s.origG * gains[1]) b:(UInt8)lroundf(s.origB * gains[2])];
+        [self writeDDC:displayID r:r g:g b:b];
+        s.lastR = r; s.lastG = g; s.lastB = b;
     } else {
         CGGammaValue table[3][256];
         for (int c = 0; c < 3; c++) {

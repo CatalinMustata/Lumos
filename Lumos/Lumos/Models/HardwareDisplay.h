@@ -36,4 +36,10 @@
 /// e.g. after the user used the monitor's own buttons. Call before stepping from the cached value.
 - (void)refreshBrightnessIfStale;
 
+/// NO while the monitor is showing another computer's input (or is asleep). DDC settings such as brightness
+/// and RGB gain belong to the monitor, not the input, so writing them then would change the other computer's
+/// picture. Based on the monitor's input-source setting (VCP 0x60); the input it was on when Lumos first saw
+/// it counts as "ours" and is remembered. Cached for a few seconds, so cheap to call. Unknown counts as ours.
+- (BOOL)isOnOwnInput;
+
 @end

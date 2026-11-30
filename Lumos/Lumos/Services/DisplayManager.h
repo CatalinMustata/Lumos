@@ -54,6 +54,9 @@ extern NSString * const DisplayManagerAutoModeDidStopNotification;
 @property (nonatomic, readonly) float ambientLux;
 @property (nonatomic, readonly) float ambientColorTemperature;
 
+/// The user's brightness offset (percentage points) on top of what auto mode asks for.
+@property (nonatomic, readonly) float autoOffset;
+
 /// Puts the monitors' colours back to normal after True Tone (also fixes leftovers from a crash).
 - (void)resetWhitePoint;
 

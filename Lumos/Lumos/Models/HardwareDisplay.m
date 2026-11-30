@@ -10,13 +10,21 @@
 
 #import "DDC.h"
 
+// A cached brightness older than this is re-read, in case the monitor was changed by its own buttons.
+#define SYNC_INTERVAL 5.0
+
 @interface HardwareDisplay()
 
 @property (nonatomic, assign) CGDirectDisplayID displayID;
+@property (nonatomic, strong) dispatch_queue_t ddcQueue;
+@property (nonatomic, assign) BOOL writeScheduled;
+@property (atomic, strong) NSDate *lastSync;
+/// What the monitor is currently set to; trails currentBrightness while a transition runs.
+@property (nonatomic, assign) UInt8 hardwareBrightness;
 @property (nonatomic, copy) NSString *EDIDserial;
 
-@property (nonatomic, assign) UInt8 maxBrightness;
-@property (nonatomic, assign) UInt8 currentBrightness;
+@property (nonatomic, assign, readwrite) UInt8 maxBrightness;
+@property (nonatomic, assign, readwrite) UInt8 currentBrightness;
 
 @end
 
@@ -25,6 +33,7 @@
 - (instancetype)initWithDisplayID:(CGDirectDisplayID)displayID size:(NSSize)size highDPI:(BOOL)highDPI rotation:(int)rotation {
     if (self = [super init]) {
         _displayID = displayID;
+        _ddcQueue = dispatch_queue_create("com.bearsoft.lumos.ddc", DISPATCH_QUEUE_SERIAL);
         _size = size;
         _isHighDPI = highDPI;
         _rotation = rotation;
@@ -44,37 +53,61 @@
 }
 
 - (void)changeBrightnessBy:(int)value {
-    struct DDCReadCommand readCommand = { 0 };
-    readCommand.control_id = BRIGHTNESS;
-    NSLog(@"D: querying VCP control: #%u =?", readCommand.control_id);
-
-    if (DDCRead(self.displayID, &readCommand)) {
-        self.currentBrightness = readCommand.current_value;
-    } else {
-        // Keep the last known value instead of jumping to 0 + step.
-        NSLog(@"Failed to read current brightness, using last known %u", self.currentBrightness);
-    }
-
+    [self refreshBrightnessIfStale];
     [self setBrightnessTo:self.currentBrightness + value];
 }
 
+- (void)refreshBrightnessIfStale {
+    // Never blocks the caller (a DDC read can take a long time, or fail slowly). The caller keeps
+    // working from the cached value and the next key press sees the refreshed one.
+    if (self.lastSync && -[self.lastSync timeIntervalSinceNow] < SYNC_INTERVAL) return;
+
+    self.lastSync = [NSDate date]; // claim the slot, so key repeats and failed reads don't queue more reads
+    dispatch_async(self.ddcQueue, ^{
+        [self readBrightness];
+    });
+}
+
+// `currentBrightness` is the requested value and changes right away. A background worker walks the
+// monitor towards it in shrinking steps (gradual transition, like MonitorControl) and, because it
+// always aims at the latest request, held keys never queue up slow DDC writes.
 - (void)setBrightnessTo:(int)targetValue {
     if (self.isAutoManaged && self.currentBrightness == targetValue) return;
-
-    struct DDCWriteCommand writeCommand;
-    writeCommand.control_id = BRIGHTNESS;
 
     if (targetValue > self.maxBrightness) targetValue = self.maxBrightness;
     if (targetValue < 0) targetValue = 0;
 
-    writeCommand.new_value = targetValue;
-
-    NSLog(@"D: setting VCP control #%u => %u", writeCommand.control_id, writeCommand.new_value);
-    if (!DDCWrite(self.displayID, &writeCommand)){
-        NSLog(@"E: Failed to send DDC command!");
+    @synchronized (self) {
+        self.currentBrightness = targetValue;
+        if (self.writeScheduled) return;
+        self.writeScheduled = YES;
     }
 
-    self.currentBrightness = targetValue;
+    dispatch_async(self.ddcQueue, ^{
+        for (;;) {
+            int target;
+            @synchronized (self) {
+                target = self.currentBrightness;
+                if (target == self.hardwareBrightness) {
+                    self.writeScheduled = NO;
+                    break;
+                }
+            }
+
+            int distance = target - self.hardwareBrightness;
+            int stepSize = MAX(1, abs(distance) / 3);
+            struct DDCWriteCommand writeCommand;
+            writeCommand.control_id = BRIGHTNESS;
+            writeCommand.new_value = self.hardwareBrightness + (distance > 0 ? stepSize : -stepSize);
+
+            NSLog(@"D: setting VCP control #%u => %u", writeCommand.control_id, writeCommand.new_value);
+            if (!DDCWrite(self.displayID, &writeCommand)){
+                NSLog(@"E: Failed to send DDC command!");
+            }
+            self.hardwareBrightness = writeCommand.new_value;
+            self.lastSync = [NSDate date];
+        }
+    });
 }
 
 #pragma mark - Private
@@ -114,18 +147,34 @@ static NSString *EDIDString(const char *data, size_t length)
 
     // Read brightness even when the EDID read failed: on Apple Silicon the EDID
     // EEPROM is not always reachable over I2C while DDC/CI still works.
+    [self readBrightness];
+}
+
+- (void)readBrightness {
     struct DDCReadCommand readCommand = { 0 };
     readCommand.control_id = BRIGHTNESS;
     NSLog(@"D: querying VCP control: #%u =?", readCommand.control_id);
 
-    if (!DDCRead(self.displayID, &readCommand)) {
+    if (DDCRead(self.displayID, &readCommand)) {
+        @synchronized (self) {
+            // Don't override a request that is still being applied.
+            if (self.currentBrightness == self.hardwareBrightness) {
+                self.currentBrightness = readCommand.current_value;
+            }
+            self.hardwareBrightness = readCommand.current_value;
+        }
+        self.lastSync = [NSDate date];
+    } else {
         NSLog(@"Failed to read current brightness");
     }
 
-    self.currentBrightness = readCommand.current_value;
     // GUESS: most monitors use 0-100. Without this, a failed read leaves the max
     // at 0 and every later write is clamped to 0, which turns the screen dark.
-    self.maxBrightness = readCommand.max_value > 0 ? readCommand.max_value : 100;
+    if (readCommand.max_value > 0) {
+        self.maxBrightness = readCommand.max_value;
+    } else if (self.maxBrightness == 0) {
+        self.maxBrightness = 100;
+    }
 }
 
 @end

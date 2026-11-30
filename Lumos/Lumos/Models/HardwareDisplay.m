@@ -12,6 +12,9 @@
 
 // A cached brightness older than this is re-read, in case the monitor was changed by its own buttons.
 #define SYNC_INTERVAL 5.0
+// How long an "is the monitor on our input?" answer is reused.
+#define INPUT_CHECK_INTERVAL 3.0
+static NSString * const kOwnInputDefaultsKey = @"DisplayOwnInputSource"; // identifier -> VCP 0x60 value
 
 @interface HardwareDisplay()
 
@@ -22,6 +25,8 @@
 /// What the monitor is currently set to; trails currentBrightness while a transition runs.
 @property (nonatomic, assign) UInt8 hardwareBrightness;
 @property (nonatomic, copy) NSString *EDIDserial;
+@property (nonatomic, strong) NSDate *lastInputCheck;
+@property (nonatomic, assign) BOOL cachedOnOwnInput;
 
 @property (nonatomic, assign, readwrite) UInt8 maxBrightness;
 @property (nonatomic, assign, readwrite) UInt8 currentBrightness;
@@ -94,6 +99,16 @@
                 }
             }
 
+            if (![self isOnOwnInput]) {
+                // The monitor is showing another computer: don't touch its brightness. Forget the request
+                // so it isn't silently applied later.
+                @synchronized (self) {
+                    self.currentBrightness = self.hardwareBrightness;
+                    self.writeScheduled = NO;
+                }
+                break;
+            }
+
             int distance = target - self.hardwareBrightness;
             int stepSize = MAX(1, abs(distance) / 3);
             struct DDCWriteCommand writeCommand;
@@ -108,6 +123,39 @@
             self.lastSync = [NSDate date];
         }
     });
+}
+
+- (BOOL)isOnOwnInput {
+    @synchronized (self) {
+        if (self.lastInputCheck && -[self.lastInputCheck timeIntervalSinceNow] < INPUT_CHECK_INTERVAL) return self.cachedOnOwnInput;
+    }
+
+    BOOL ours = YES; // unknown (the monitor doesn't answer) counts as ours, so nothing regresses
+    if (CGDisplayIsAsleep(self.displayID)) {
+        ours = NO;
+    } else {
+        struct DDCReadCommand read = { 0 };
+        read.control_id = INPUT_SOURCE;
+        if (DDCRead(self.displayID, &read)) {
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            NSMutableDictionary *known = [[defaults dictionaryForKey:kOwnInputDefaultsKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+            NSNumber *own = known[self.identifier];
+            if (!own) { // first time we see this monitor: whatever it shows now is ours
+                known[self.identifier] = @(read.current_value);
+                [defaults setObject:known forKey:kOwnInputDefaultsKey];
+                NSLog(@"I: %@ is on input %#x, remembering it as this Mac's", self.name, read.current_value);
+            } else {
+                ours = own.unsignedCharValue == read.current_value;
+                if (!ours) NSLog(@"I: %@ shows input %#x, not ours (%#x): leaving its DDC settings alone", self.name, read.current_value, own.unsignedCharValue);
+            }
+        }
+    }
+
+    @synchronized (self) {
+        self.cachedOnOwnInput = ours;
+        self.lastInputCheck = [NSDate date];
+    }
+    return ours;
 }
 
 #pragma mark - Private
